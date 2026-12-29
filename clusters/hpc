@@ -1,0 +1,6 @@
+#$ -N MotifSearchFusion
+#$ -l mem_size=512
+#$ -pe openmp 1
+#$ -q sam128
+module load bedtools
+module load meme/4.12.0

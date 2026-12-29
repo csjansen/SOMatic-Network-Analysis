@@ -1,0 +1,52 @@
+diff --git a/MakeNetwork/main.cpp b/MakeNetwork/main.cpp
+index 99a9e00..f0a55b6 100644
+--- a/MakeNetwork/main.cpp
++++ b/MakeNetwork/main.cpp
+@@ -22,7 +22,7 @@ public:
+     }
+ };
+ 
+-#define SSTR( x ) dynamic_cast< std::ostringstream & >( \
++#define SSTR( x ) static_cast< const std::ostringstream & >( \
+         ( std::ostringstream() << std::dec << x ) ).str()
+ 
+ 
+@@ -284,7 +284,7 @@ cout<<inputprefix<<endl;
+                         int col;
+                         istringstream(splitz[1])>>row;
+                         istringstream(splitz[2])>>col;
+-                        for(int i = 6; i < splitz.size(); i++) {
++                        for(int i = 5; i < splitz.size(); i++) {
+ //                              cout<<splitz[i]<<endl;
+                                 genomicRegion temp;
+                                 vector<string> splitz2 = split(splitz[i],':');
+@@ -297,7 +297,7 @@ cout<<inputprefix<<endl;
+ //				cout<<"1"<<endl;
+                                 istringstream(splitz3[1])>>temp.stop;
+ //				cout<<"1"<<endl;
+-                                temp.strand=(splitz2[1])[splitz2[1].length()-2];
++                                temp.strand=(splitz2[1])[splitz2[1].length()-1];
+ //				cout<<splitz2[1]<<endl;
+ //				cout<<temp.strand<<endl;
+ //				cout<<"1"<<endl;
+diff --git a/MotifZscore/main.cpp b/MotifZscore/main.cpp
+index d9ac3ea..ce45ec0 100644
+--- a/MotifZscore/main.cpp
++++ b/MotifZscore/main.cpp
+@@ -11,7 +11,7 @@
+ 
+ using namespace std;
+ 
+-#define SSTR( x ) static_cast< std::ostringstream & >( \
++#define SSTR( x ) static_cast< const std::ostringstream & >( \
+         ( std::ostringstream() << std::dec << x ) ).str()
+ 
+ //Move to util header
+@@ -239,6 +239,7 @@ for(int i = 0; i < Metacluster1; i++) {
+ 	int NumberOfRegions[Metacluster1][Metacluster2];
+ //	vector<vector<int>> NumberOfRegions;
+ 	int numNonEmpty = 0;
++	for(int i = 0; i < Metacluster1; i++) for(int j = 0; j < Metacluster2; j++) NumberOfRegions[i][j]=0;
+ 	for(int i = 0; i < Metacluster1; i++) {
+ 		vector<int> tempRegions;
+                 for(int j = 0; j < Metacluster2; j++) {

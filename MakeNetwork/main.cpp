@@ -1,357 +1,153 @@
-#include<iostream>
-#include<fstream>
-#include<sstream>
-#include<vector>
-#include<map>
-#include<string>
-#include<math.h>
-#include<algorithm>
+// Turns enriched motifs (or ChIP peaks) into a list of TF -> gene links.
+// Copyright (C) 2020 Camden Sinclair Jansen.
 
+#include <cctype>
+#include <iostream>
+#include <unordered_map>
 
-using namespace std;
+#include "args.hpp"
+#include "regions.hpp"
 
-class TSSsite {
-public:
-    string chrom;
-    int pos;
-    string strand;
-    TSSsite() {
-        chrom = "";
-        pos = 0;
-        strand = "";
-    }
-};
+using namespace somatic;
 
-#define SSTR( x ) dynamic_cast< std::ostringstream & >( \
-        ( std::ostringstream() << std::dec << x ) ).str()
+namespace {
 
+const char* const usage =
+    "Usage: MakeNetwork -Metacluster1 <n> -Metacluster2 <n> -FusionBreakup <folder> -ZScoreFile <file>\n"
+    "                   -Output <file> [options]\n"
+    "  -Metacluster1   number of metaclusters in SOM 1\n"
+    "  -Metacluster2   number of metaclusters in SOM 2\n"
+    "  -FusionBreakup  folder with the Combo_ files from SOMatic's Link script\n"
+    "  -ZScoreFile     the -ZScoreOutput file of MotifZScore\n"
+    "Options:\n"
+    "  -MotifFile      table (HOCOMOCO tsv) with the motif ID in the first column and a \"Transcription factor\"\n"
+    "                  column <third column if none has that name; motif IDs are used without a table>\n"
+    "  -AllGenes       link a binding site to every gene of its region <only the first gene listed>\n"
+    "  -XenoGene       table with a gene in the first column and the name to use instead in the third\n"
+    "  -ChIP           -ZScoreFile is a BED file of ChIP peaks and -MotifFile the name of the sample\n";
 
-class genomicRegion {
-public:
-    string gene;
-    string chrom;
-    int start;
-    int stop;
-    string strand;
-};
+using Names = std::unordered_map<std::string, std::string>;
 
-
-template <typename T>
-  string NumberToString ( T Number )
-  {
-     ostringstream ss;
-     ss << Number;
-     return ss.str();
-  }
-
-std::vector<std::string> &split(const std::string &s, char delim, std::vector<std::string> &elems) {
-    std::stringstream ss(s);
-    std::string item;
-    while (std::getline(ss, item, delim)) {
-        elems.push_back(item);
-    }
-        return elems;
+const std::string& nameOf(const Names& names, const std::string& id) {
+    const auto found = names.find(id);
+    return found == names.end() || found->second.empty() ? id : found->second;
 }
 
-
-std::vector<std::string> split(const std::string &s, char delim) {
-    std::vector<std::string> elems;
-        split(s, delim, elems);
-        return elems;
+Names readMotifNames(const std::string& path) {
+    Names names;
+    LineReader reader(path);
+    std::string line;
+    if (!reader.next(line)) return names;
+    size_t column = 2;
+    const auto header = splitView(line, '\t');
+    for (size_t i = 0; i < header.size(); ++i)
+        if (header[i] == "Transcription factor") column = i;
+    while (reader.next(line)) {
+        const auto fields = splitView(line, '\t');
+        if (fields.size() > column) names[std::string(fields[0])] = fields[column];
+    }
+    return names;
 }
-map<string, TSSsite>* parseGtfFile(string gtfFileName) {
-    ifstream gtffile(gtfFileName.c_str());
-    map<string, TSSsite>* TSSsites=new map<string, TSSsite>();
-    string line;
 
-    while(getline(gtffile,line)) {
-        if(line[0]=='#') continue;
-        vector<string> splitz = split(line, '\t');
-        if(splitz[2].compare("exon")==0) {
-            string geneName;
-            vector<string> attributes = split(splitz[8], ';');
-            for(int i = 0; i < attributes.size(); i++) {
-                vector<string> pairItems = split(attributes[i],' ');
-//                              cout<<pairItems[0]<<endl;
-                if(pairItems[1].compare("gene_name")==0) {
-//                                      cout<<pairItems[1]<<endl;
-                    geneName = pairItems[2].substr(1,pairItems[2].size()-2);
-                    break;
+Names readXenoGenes(const std::string& path) {
+    Names names;
+    LineReader reader(path);
+    for (std::string line; reader.next(line);) {
+        auto fields = split(line, '\t');
+        if (fields.size() < 3) continue;
+        for (char& c : fields[2]) c = char(std::toupper(static_cast<unsigned char>(c)));
+        names[fields[0]] = fields[2];
+    }
+    return names;
+}
+
+// "chr1:100-120-+". The name of a contig may hold ':' and '-' itself.
+bool parseSite(const std::string& text, Link& site, char& strand) {
+    const size_t colon = text.rfind(':');
+    if (colon == std::string::npos) return false;
+    const size_t dash = text.find('-', colon), last = text.find('-', dash + 1);
+    if (dash == std::string::npos || last == std::string::npos || last + 1 >= text.size()) return false;
+    const std::string_view view = text;
+    site.chrom = text.substr(0, colon);
+    site.start = int(parseInteger(view.substr(colon + 1, dash - colon - 1), "the start of " + text));
+    site.stop = int(parseInteger(view.substr(dash + 1, last - dash - 1), "the stop of " + text));
+    strand = text[last + 1];
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    return runTool(argc, usage, [&] {
+        const Args args(argc, argv, {"-Metacluster1", "-Metacluster2", "-FusionBreakup", "-ZScoreFile", "-MotifFile",
+                                     "-Output", "-XenoGene"}, {"-ChIP", "-AllGenes"});
+        const int count1 = args.requiredPositive("-Metacluster1"), count2 = args.requiredPositive("-Metacluster2");
+        const bool chip = args.has("-ChIP"), allGenes = args.has("-AllGenes");
+        const std::string combos = comboPrefix(args.required("-FusionBreakup"));
+
+        Names xenoGenes, motifNames;
+        if (args.has("-XenoGene")) xenoGenes = readXenoGenes(args.required("-XenoGene"));
+        if (!chip && args.has("-MotifFile")) motifNames = readMotifNames(args.required("-MotifFile"));
+
+        // All links in one list, by pair and then in the order of the file.
+        // Each pair has an index of its own; ChIP peaks may fall in any pair.
+        struct PairLink : Link { int i, j; };
+        std::vector<PairLink> links;
+        std::vector<IntervalIndex> indexes(chip ? 1 : size_t(count1) * count2);
+        for (int i = 0; i < count1; ++i)
+            for (int j = 0; j < count2; ++j)
+                for (Link& link : readCombo(combos, i, j)) {
+                    indexes[chip ? 0 : size_t(i) * count2 + j].add(link.chrom, link.start, link.stop, links.size());
+                    link.gene = nameOf(xenoGenes, link.gene);
+                    links.push_back({std::move(link), i, j});
+                }
+        if (links.empty()) throw Error("No linked regions in " + combos + "0_0 and the files after it. Check -FusionBreakup");
+        for (auto& index : indexes) index.build();
+
+        LineReader input(args.required("-ZScoreFile"));
+        auto output = openForWriting(args.required("-Output"));
+        size_t written = 0;
+        for (std::string line; input.next(line);) {
+            const auto fields = split(line, '\t');
+            if (fields.size() < 6) continue;
+
+            if (chip) {
+                const int start = int(parseInteger(fields[1], "a peak's start")), stop = int(parseInteger(fields[2], "a peak's stop"));
+                size_t first = links.size();
+                indexes[0].overlaps(fields[0], start, stop, [&](size_t id, int from, int to) {
+                    const double covered = (std::min(to, stop) - std::max(from, start)) / double(stop - start);
+                    if (covered > .5) first = std::min(first, id);
+                });
+                if (first == links.size()) continue;
+                const PairLink& link = links[first];
+                output << args.text("-MotifFile") << "\t->\t" << link.gene << '\t' << link.chrom << '\t' << start << '\t'
+                       << stop << '\t' << link.i << '\t' << link.j << "\t\n";
+                ++written;
+                continue;
+            }
+
+            const auto i = parseInteger(fields[1], "a metacluster"), j = parseInteger(fields[2], "a metacluster");
+            if (i < 0 || i >= count1 || j < 0 || j >= count2)
+                throw Error("-ZScoreFile has metaclusters outside -Metacluster1 and -Metacluster2");
+            const std::string& name = nameOf(motifNames, fields[0]);
+            std::vector<size_t> ids;
+            for (size_t f = 5; f < fields.size(); ++f) {
+                Link site;
+                char strand;
+                if (!parseSite(fields[f], site, strand)) continue;
+                ids.clear();
+                indexes[i * count2 + j].overlaps(site.chrom, site.start, site.stop, [&](size_t id, int, int) { ids.push_back(id); });
+                std::sort(ids.begin(), ids.end());
+                for (size_t k = 0; k < ids.size() && (k == 0 || allGenes); ++k) {
+                    const std::string& gene = links[ids[k]].gene;
+                    if (std::any_of(ids.begin(), ids.begin() + k, [&](size_t id) { return links[id].gene == gene; })) continue;
+                    output << fields[0] << '\t' << name << "\t->\t" << gene << '\t' << site.chrom << '\t' << site.start << '\t'
+                           << site.stop << '\t' << strand << '\t' << fields[1] << '\t' << fields[2] << '\t' << fields[3] << '\t'
+                           << fields[4] << '\n';
+                    ++written;
                 }
             }
-                        //cout<<geneName<<endl;
-            TSSsite record = TSSsites->operator[](geneName);
-            record.strand = splitz[6];
-            record.chrom = splitz[0];
-            int pos;
-            if(record.chrom.compare("+")==0) {
-                istringstream(splitz[3])>>pos;
-                if(pos < record.pos || record.pos == 0) record.pos = pos;
-            } else {
-                istringstream(splitz[4])>>pos;
-                if(pos > record.pos || record.pos == 0) record.pos = pos;
-            }
-            TSSsites->operator[](geneName) = record;
         }
-    }
-
-    return TSSsites;
+        std::cout << "Wrote " << written << " links" << std::endl;
+    });
 }
-vector<genomicRegion> GetRegRegions(map<string, TSSsite>* TSSsites, vector<string> genes, string CompareType) {
-    vector<genomicRegion> regions;
-    for(int i = 0; i < genes.size(); i++) {
-                if(i%10000==0) cout<<i<<" Done"<<endl;
-        map<string, TSSsite>::iterator it = TSSsites->find(genes[i]);
-        TSSsite TSS;
-        if(it!=TSSsites->end()) {
-            TSS = it->second;
-        } else {
-            cout<<"Could not find: "<<genes[i]<<".  Skipping..."<<endl;
-            continue;
-        }
-        int start;
-        int stop;
-        if(CompareType.compare("TwoClosest")==0) {
-            int prevdist = 50000;
-            if(TSS.pos < 50000) start = 0;
-            else start = TSS.pos - 50000;
-            int nextdist = 50000;
-            stop = TSS.pos + 50000;
-
-            for(map<string, TSSsite>::iterator looper = TSSsites->begin(); looper != TSSsites->end(); looper++) {
-                TSSsite tester = looper->second;
-                if(TSS.chrom.compare(tester.chrom)==0 && ((TSS.pos<tester.pos&&tester.pos-TSS.pos<nextdist)||(TSS.pos>tester.pos&&TSS.pos-tester.pos<prevdist))) {
-                    if(TSS.pos<tester.pos) {
-                        stop = tester.pos;
-                        nextdist = tester.pos-TSS.pos;
-                    } else {
-                        start = tester.pos;
-                        prevdist = TSS.pos - tester.pos;
-                    }
-                }
-            }
-            genomicRegion temp;
-            temp.gene = genes[i];
-            temp.chrom = TSS.chrom;
-            temp.start = start;
-            temp.stop = stop;
-            regions.push_back(temp);
-        }
-                if(CompareType.compare("OneClosest")==0) {
-                        float distance1=50000;
-            float distance2=50000;
-            for(map<string, TSSsite>::iterator looper = TSSsites->begin(); looper != TSSsites->end(); looper++) {
-                TSSsite tester = looper->second;
-                if(TSS.chrom.compare(tester.chrom)!=0) continue;
-                if(TSS.pos < tester.pos && tester.pos-TSS.pos < distance1) distance1=tester.pos-TSS.pos;
-                if(TSS.pos > tester.pos && TSS.pos-tester.pos < distance2) distance2=TSS.pos-tester.pos;
-            }
-            if(distance2!=50000)
-                start = TSS.pos-distance2/2;
-            else
-                start = TSS.pos-distance2;
-            if(distance1!=50000)
-                stop = TSS.pos+distance1/2;
-            else
-                stop = TSS.pos+distance1;
-            genomicRegion temp;
-            temp.gene = genes[i];
-            temp.chrom = TSS.chrom;
-            temp.start = start;
-            temp.stop = stop;
-            regions.push_back(temp);
-
-                }
-    }
-    return regions;
-}
-struct Combo {
-        string chr;
-        int start;
-        int stop;
-        string gene;
-};
-
-int main(int argc, char* argv[]) {
-        if(argc < 2) {
-        cout << "Usage: ./MakeNetwork [options] -Metacluster1 <number of metaclusters from SOM1> -Metacluster2 <number of metaclusters from SOM2> -FusionBreakup <Fusion Breakup File Location> -ZScoreFile <Input Z File Location> -MotifFile <tsv from HOCOMOCO with all motifs> -Output <Output File Location>" <<endl;
-        cout << "Options: <default>" <<endl;
-        cout << "-ChIP: Use ChIP peak beds for the Zscore file.  Make MotifFile into sample names file."<<endl;
-        return 0;
-    }
-        string inputprefix;
-        int row1;
-    int col1;
-    string FusionBreakupFileName;
-        string outputprefix;
-        string motifFileName;
-        string XenoGeneFileName;
-        bool ChIP=false;
-        for(int i = 0; i < argc; i++) {
-        string temp = argv[i];
-                if(temp.compare("-Metacluster1")==0)
-            istringstream(argv[i+1])>>row1;
-                if(temp.compare("-Metacluster2")==0)
-            istringstream(argv[i+1])>>col1;
-                if(temp.compare("-FusionBreakup")==0)
-                        FusionBreakupFileName = argv[i+1];
-                if(temp.compare("-Output")==0)
-                        outputprefix = argv[i+1];
-                if(temp.compare("-ZScoreFile")==0)
-                    inputprefix = argv[i+1];
-                if(temp.compare("-MotifFile")==0)
-                        motifFileName = argv[i+1];
-                if(temp.compare("-XenoGene")==0)
-                        XenoGeneFileName=argv[i+1];
-                if(temp.compare("-ChIP")==0)
-                        ChIP=true;
-        }
-        string ChIPName;
-        if(ChIP) {
-                ChIPName = motifFileName;
-        }
-        map<string,string> XenoGene;
-        if(XenoGeneFileName.compare("")!=0) {
-                string line;
-                ifstream XenoGeneFile(XenoGeneFileName.c_str());
-                while(getline(XenoGeneFile,line)) {
-                        vector<string> splitz = split(line,'\t');
-                        transform(splitz[2].begin(), splitz[2].end(), splitz[2].begin(), ::toupper);
-                        XenoGene[splitz[0]]=splitz[2];
-                }
-                XenoGeneFile.close();
-        }
-
-        cout<<"Parsing Motif File"<<endl;
-        ifstream motifFile(motifFileName.c_str());
-        string line;
-        map<string,string> IDtoGeneName;
-	bool first = true;
-        while(getline(motifFile,line)) {
-		if(first) {
-			first = false;
-			continue;
-		}
-                if(!ChIP) {
-                        vector<string> splitz = split(line,'\t');
-//			cout<<splitz[0]<<'\t'<<splitz[2]<<endl;
-//vector<string> splitz2 = split(splitz[0],'.');
-                        IDtoGeneName[splitz[0]]=splitz[2];
-                        cout<<splitz[0]<<'\t'<<splitz[2]<<endl;
-                }
-        }
-        cout<<"Parsing Fusion Combo Files"<<endl;
-//        cout<<"FOXI1_MOUSE.H10MO.B"<<'\t'<<IDtoGeneName["FOXI1_MOUSE.H10MO.B"]<<endl;
-        vector<vector<vector<Combo> > > Combos;
-        for(int i = 0; i < row1; i++) {
-                vector<vector<Combo> > ComboRow;
-                for(int j = 0; j < col1; j++) {
-                        vector<Combo> ComboEle;
-                        cout<<(FusionBreakupFileName+"/Combo_"+SSTR(i)+"_"+SSTR(j))<<endl;
-                        ifstream infile((FusionBreakupFileName+"/Combo_"+SSTR(i)+"_"+SSTR(j)).c_str());
-                        string line;
-                        while(getline(infile,line)) {
-//                              cout<<line<<endl;
-                                vector<string> splitz = split(line,'\t');
-				//vector<string> splitz2 = split(splitz[0],':');
-				//vector<string> splitz3 = split(splitz2[1],'-');
-                                Combo temp;
-                                temp.chr = splitz[0];
-                                istringstream(splitz[1])>>temp.start;
-                                istringstream(splitz[2])>>temp.stop;
-                                //vector<string> splitz2 = split(splitz[3],'_');
-                                //temp.gene=splitz2[1];
-                                if(XenoGene[splitz[3]].compare("")==0)
-                                        temp.gene = splitz[3];
-                                else
-                                        temp.gene = XenoGene[splitz[3]];
-                                ComboEle.push_back(temp);
-                        }
-                        ComboRow.push_back(ComboEle);
-                }
-                Combos.push_back(ComboRow);
-        }
-        ifstream BedFile(inputprefix.c_str());
-cout<<inputprefix<<endl;
-    ofstream OutBedFile(outputprefix.c_str());
-        while(getline(BedFile,line)) {
-                vector<string> splitz = split(line,'\t');
-                if(splitz.size() < 6) continue;
-                if(!ChIP) {
-//			cout<<line<<endl;
-                        string TFName = splitz[0];
-                        int row;
-                        int col;
-                        istringstream(splitz[1])>>row;
-                        istringstream(splitz[2])>>col;
-                        for(int i = 6; i < splitz.size(); i++) {
-//                              cout<<splitz[i]<<endl;
-                                genomicRegion temp;
-                                vector<string> splitz2 = split(splitz[i],':');
-//				cout<<"1"<<endl;
-                                vector<string> splitz3 = split(splitz2[1],'-');
-//				cout<<"1"<<endl;
-                                temp.chrom = splitz2[0];
-//				cout<<"1"<<endl;
-                                istringstream(splitz3[0])>>temp.start;
-//				cout<<"1"<<endl;
-                                istringstream(splitz3[1])>>temp.stop;
-//				cout<<"1"<<endl;
-                                temp.strand=(splitz2[1])[splitz2[1].length()-2];
-//				cout<<splitz2[1]<<endl;
-//				cout<<temp.strand<<endl;
-//				cout<<"1"<<endl;
-                                vector<string> foundgenes;
-//                              cout<<temp.stop<<endl;
-
-//                                      cout<<row<<'\t'<<col<<endl;
-  //                                    cout<<Combos[row][col].size()<<endl;
-                                for(int j = 0; j < Combos[row][col].size(); j++) {
-                                        Combo test=Combos[row][col][j];
-    //                                  cout<<test.chr<<endl;
-                                        string chrtemp = "chr";
-                                        if((temp.chrom).compare(test.chr)==0 && ((temp.start<=test.start && temp.stop >= test.start)||(temp.start <= test.stop && temp.stop >= test.stop)||(temp.start>=test.start && temp.stop <= test.stop)||(temp.start<=test.start&&temp.stop>=test.stop))) {
-                                         //       cout<<TFName<<'\t'<<IDtoGeneName[TFName]<<endl;
-                                       //         if(IDtoGeneName[TFName].compare("")==0)
-                                         //               OutBedFile<<TFName<<'\t'<<TFName<<"\t->\t"<<test.gene<<'\t'<<temp.chrom<<'\t'<<temp.start<<'\t'<<temp.stop<<'\t'<<temp.strand<<'\t'<<splitz[1]<<'\t'<<splitz[2]<<'\t'<<splitz[3]<<'\t'<<splitz[4]<<endl;
-                                        //        else {
-//							cout<<splitz.size()<<endl;
-//							cout<<IDtoGeneName[TFName]<<"\t->\t"<<test.gene<<'\t'<<temp.chrom<<'\t'<<temp.start<<'\t'<<temp.stop<<'\t'<<temp.strand<<'\t'<<splitz[1]<<'\t'<<splitz[2]<<'\t'<<splitz[3]<<'\t'<<splitz[4]<<'\t'<<splitz[5]<<endl;
-                                                       OutBedFile<<TFName<<'\t'<<IDtoGeneName[TFName]<<"\t->\t"<<test.gene<<'\t'<<temp.chrom<<'\t'<<temp.start<<'\t'<<temp.stop<<'\t'<<temp.strand<<'\t'<<splitz[1]<<'\t'<<splitz[2]<<'\t'<<splitz[3]<<'\t'<<splitz[4]<<endl;
-					//	}
-                                                break;
-						
-
-                                        }
-                                }
-
-                        }
-                } else {
-                        genomicRegion temp;
-                        temp.chrom = splitz[0];
-                        istringstream(splitz[1])>>temp.start;
-                        istringstream(splitz[2])>>temp.stop;
-                        bool found=false;
-                        for(int i = 0; i < row1&&!found; i++) {
-                                for(int j = 0; j < col1&&!found; j++) {
-                                        for(int k = 0; k < Combos[i][j].size(); k++) {
-                                                Combo test = Combos[i][j][k];
-                                                if(temp.chrom.compare(test.chr)==0 && ((temp.start<=test.start && temp.stop >= test.start)||(temp.start <= test.stop && temp.stop >= test.stop)||(temp.start>=test.start && temp.stop <= test.stop)||(temp.start<=test.start&&temp.stop>=test.stop))) {
-                                                        double coverage = -1*(max(test.start,temp.start)-min(test.stop,temp.stop))/(double)(temp.stop-temp.start);
-                                                        //cout<<test.start<<'\t'<<test.stop<<'\t'<<temp.start<<'\t'<<temp.stop<<'\t'<<coverage<<endl;
-                                                        if(coverage>.5) {
-
-                                                                found = true;
-                                                                OutBedFile<<ChIPName<<"\t->\t"<<test.gene<<'\t'<<test.chr<<'\t'<<temp.start<<'\t'<<temp.stop<<'\t'<<i<<'\t'<<j<<'\t'<<endl;
-                                                                break;
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
-                }
-        }
-        BedFile.close();
-        OutBedFile.close();
-}
-

@@ -1,33 +1,34 @@
-if [ $# -eq 0 ]    # Script invoked with no command-line args?
-then
-  echo "Usage: `basename $0` [required options] "
-  echo "Required Options:"
-  echo "-Analysis <Name for this Analysis>"
-  echo "-LinkFolder <FusionBreakup output folder location>"
-  echo "-Metacluster1 <Number of metaclusters in DNA SOM> "
-  echo "-Metacluster2 <Number of metaclusters in RNA SOM> "
-  echo "-Output <Output file location>"
-  echo "-MotifFile <tsv of motif IDs to proper label> [optional]"
-  exit          # Exit and explain usage.
-                            # Usage: scriptname -options
-                            # Note: dash (-) necessary
+#!/bin/bash
+# Turns the enriched motifs into a list of TF -> gene links.
+set -u
+
+if [ $# -eq 0 ]; then
+  cat <<END
+Usage: $(basename "$0") [required options]
+Required Options:
+-Analysis <Name for this Analysis>
+-LinkFolder <Link output folder location>
+-Metacluster1 <Number of metaclusters in DNA SOM>
+-Metacluster2 <Number of metaclusters in RNA SOM>
+-Output <Output file location>
+Options:
+-MotifFile <tsv of motif IDs to proper label>
+-AllGenes  Link a binding site to every gene of its region, not only the first
+END
+  exit
 fi
 
-Options=""
-
-
-while (( "$#" ));
-do
+Analysis= Options=()
+while (( $# )); do
   case "$1" in
-    -Analysis) Analysis=$2;;
-    -LinkFolder) LinkFolder=$2;;
-    -Metacluster1) Metacluster1=$2;;
-    -Metacluster2) Metacluster2=$2;;
-    -Output) Output=$2;;
-    -MotifFile) Options="$Options -MotifFile $2";;
+    -Analysis) Analysis=${2:-};;
+    -LinkFolder) Options+=(-FusionBreakup "${2:-}");;
+    -Metacluster1|-Metacluster2|-Output|-MotifFile) Options+=("$1" "${2:-}");;
+    -AllGenes) Options+=("$1"); shift; continue;;
+    *) echo "Error: unknown option $1" >&2; exit 1;;
   esac
-
-  shift
+  shift; [ $# -gt 0 ] && shift
 done
-echo $Options
-./MakeNetwork/MakeNetwork -Metacluster1 $Metacluster1 -Metacluster2 $Metacluster2 -FusionBreakup $LinkFolder -ZScoreFile $Analysis/ZScore_out -Output $Output $Options
+[ -n "$Analysis" ] || { echo "Error: missing required option -Analysis" >&2; exit 1; }
+
+"$(dirname "$0")/MakeNetwork/MakeNetwork" "${Options[@]}" -ZScoreFile "$Analysis/ZScore_out"
