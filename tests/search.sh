@@ -29,7 +29,8 @@ printf 'chrUn_KI270302v1\t100\t300\tMYC\nchrUn_KI270302v1\t100\t300\tFOS\nchr1\t
 : > "my links/Combo_0_1"
 printf 'chr2\t10\t90\tMYC\n' > "my links/Combo_1_0"
 printf 'chr2\t10\t90\tSPI1\nchr2\t400\t590\tCEBPA\n' > "my links/Combo_1_1"
-touch genome.fa motifs.meme hg38_bg
+printf 'MEME version 4\n\nMOTIF A\nw= 1\nMOTIF B\nw= 1\nMOTIF C\nw= 1\n' > motifs.meme
+touch genome.fa hg38_bg
 size=(-Metacluster1 2 -Metacluster2 2 -LinkFolder "my links")
 search=("${size[@]}" -MotifDatabase motifs.meme -ReferenceGenome genome.fa)
 
@@ -48,3 +49,16 @@ done
 "$here/MotifEnrichment.sh" "${size[@]}" -Analysis run -pval .9
 "$here/MakeNetwork.sh" "${size[@]}" -Analysis run -Output network
 [ -s network ]
+
+# One search for all pairs, in two parts, then the same steps.
+before=$(wc -l < fimo.log)
+"$here/MotifSearchLMs.sh" "${search[@]}" -Analysis together -Together -Parts 2
+"$here/MotifSearchLMs.sh" "${search[@]}" -Analysis together -Together  # nothing left to do
+[ "$(wc -l < fimo.log)" = $((before + 2)) ]
+[ "$(grep -c '^motif_id' together/Motifs_all_fimo/fimo.tsv)" = 1 ]
+[ "$(grep -c '>' together/Regions_all.fa)" = 4 ]
+! "$here/MotifSearchLMs.sh" "${search[@]}" -Analysis run -Together 2> /dev/null
+! "$here/MotifSearchLMs.sh" "${search[@]}" -Analysis together 2> /dev/null
+"$here/MotifEnrichment.sh" "${size[@]}" -Analysis together -Pval 1
+"$here/MakeNetwork.sh" "${size[@]}" -Analysis together -Output network_together
+[ -s network_together ]

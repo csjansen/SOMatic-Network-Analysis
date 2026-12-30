@@ -12,8 +12,10 @@ Required Options:
 -LinkFolder <Link output folder location>
 -Metacluster1 <Number of metaclusters in SOM #1>
 -Metacluster2 <Number of metaclusters in SOM #2>
--Pval <Desired pval>
-Options:
+-Pval <False discovery rate to accept, such as .05>
+Options: <default>
+-Group <Look for enrichment in the metaclusters of SOM 1 or 2, or in each pair> <1>
+-Test <exact, or zscore for the calculation used until 2026> <exact>
 -Fimo <4.12 if that is your version of FIMO>
 END
   exit
@@ -25,7 +27,7 @@ while (( $# )); do
     -Analysis) Analysis=${2:-};;
     -LinkFolder) Options+=(-FusionBreakup "${2:-}");;
     -Pval|-pval) Options+=(-pval "${2:-}");;
-    -Metacluster1|-Metacluster2|-Fimo) Options+=("$1" "${2:-}");;
+    -Metacluster1|-Metacluster2|-Fimo|-Test|-Group) Options+=("$1" "${2:-}");;
     *) echo "Error: unknown option $1" >&2; exit 1;;
   esac
   shift; [ $# -gt 0 ] && shift

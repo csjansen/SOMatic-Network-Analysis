@@ -17,6 +17,8 @@ Options: <default>
 -Thresh <q value threshold> <FIMO's own: p value 1e-4>
 -MaxStoredScores <Scores FIMO keeps in memory> <20000000>
 -Cluster <Name of a file in clusters/, or local to run here, one after the other> <local>
+-Together <Search all regions once, with the same cutoff for all. Much faster>
+-Parts <With -Together: parts of the motif file to search at the same time> <4>
 -MaxQueued <Wait while you have this many jobs in the queue> <200>
 Pairs that already have FIMO results are skipped, so run it again after failed jobs.
 END
@@ -25,13 +27,14 @@ END
 stop() { echo "Error: $*" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
-Cluster=local MaxQueued=200 MaxStoredScores=20000000
+Cluster=local MaxQueued=200 MaxStoredScores=20000000 Together= Parts=4
 Analysis= LinkFolder= Metacluster1= Metacluster2= MotifDatabase= ReferenceGenome= BGFile= Thresh=
 while (( $# )); do
   case "$1" in
-    -Analysis|-LinkFolder|-Metacluster1|-Metacluster2|-MotifDatabase|-ReferenceGenome|-BGFile|-Thresh|-MaxStoredScores|-Cluster|-MaxQueued)
+    -Analysis|-LinkFolder|-Metacluster1|-Metacluster2|-MotifDatabase|-ReferenceGenome|-BGFile|-Thresh|-MaxStoredScores|-Cluster|-MaxQueued|-Parts)
       [ $# -ge 2 ] || stop "$1 needs a value"
       printf -v "${1#-}" %s "$2"; shift 2;;
+    -Together) Together=yes; shift;;
     *) stop "unknown option $1";;
   esac
 done
@@ -68,6 +71,52 @@ fimo=(--parse-genomic-coord --max-stored-scores "$MaxStoredScores")
 queued() {
   if [ $submit = sbatch ]; then squeue -h -u "$USER"; else qstat -u "$USER" | tail -n +3; fi | wc -l
 }
+
+all=$Analysis/Motifs_all_fimo
+if [ -n "$Together" ]; then
+  [[ $Parts =~ ^[1-9][0-9]*$ ]] || stop "-Parts must be 1 or more"
+  ls -d "$Analysis"/Motifs_*_*_fimo > /dev/null 2>&1 && stop "$Analysis has results of separate pairs. Use another -Analysis"
+  [ -e "$all/fimo.tsv" ] && exit 0
+  job=$Analysis/jobs/fimo_all.sh
+  {
+    echo "#!/bin/bash"
+    [ -n "$header" ] && printf '%s\n' "$header"
+    printf 'links=%q regions=%q results=%q genome=%q motifs=%q parts=%q\n' "$LinkFolder" "$Analysis/Regions_all" "$all" "$ReferenceGenome" "$MotifDatabase" "$Parts"
+    printf 'options=(%s)\n' "$(printf '%q ' "${fimo[@]}")"
+    printf 'pairs=('
+    for ((i = 0; i < Metacluster1; i++)); do for ((j = 0; j < Metacluster2; j++)); do
+      [ -s "$LinkFolder/Combo_${i}_$j" ] && printf '%s ' "Combo_${i}_$j"
+    done; done
+    echo ')'
+    cat <<'JOB'
+set -eo pipefail
+cd "$links"
+# One copy of each region, in capitals: small letters mark repeats.
+printf '%s\n' "${pairs[@]}" | xargs cat | cut -f 1,2,3 | sort -u > "$regions.bed"
+bedtools getfasta -fi "$genome" -bed "$regions.bed" -fo "$regions.small.fa"
+awk '/^>/ {print; next} {print toupper($0)}' "$regions.small.fa" > "$regions.fa"
+rm "$regions.small.fa"
+mkdir -p "$results"
+# FIMO treats every motif by itself, so the motif file can be split.
+awk -v parts="$parts" -v name="$results/part" '
+  /^MOTIF/ {n++} !n {start = start $0 "\n"; next}
+  {file = name (n % parts) ".meme"; if (!(file in begun)) {printf "%s", start > file; begun[file]} print > file}' "$motifs"
+running=()
+for part in "$results"/part*.meme; do
+  fimo "${options[@]}" --oc "${part%.meme}" "$part" "$regions.fa" &
+  running+=($!)
+done
+for id in "${running[@]}"; do wait "$id"; done
+# One header, then the matches.
+cat "$results"/part*/fimo.t[sx][vt] | awk 'NR == 1 || !/^(motif_id|#|$)/' > "$results/unfinished"
+mv "$results/unfinished" "$results/fimo.tsv"
+rm "$results"/part*.meme
+JOB
+  } > "$job"
+  $submit "$job" || stop "the motif search failed"
+  exit 0
+fi
+[ -e "$all" ] && stop "$Analysis has results of a search with -Together. Use another -Analysis"
 
 failed=0
 for ((i = 0; i < Metacluster1; i++)); do

@@ -13,6 +13,27 @@ If you made networks with the version from August 2024, these are the ones to kn
 - **Sites on contigs such as chrUn_KI270302v1 or chr6_GL000256v2_alt never matched**, because the search scripts put the whole name in capitals.
 - **A pair without a Combo file** got a random number of regions.
 
+## A new enrichment test
+
+`MotifZScore` now uses an exact test by default. **This changes results.** `-Test zscore` gives the old ones.
+
+The old z score did not separate signal from chance on the data of Jansen et al. 2019 (107 x 39 metaclusters, 12,185 linked regions, half of the pairs with one or two regions, HOCOMOCO v11 core):
+
+| Enriched at .05 | real regions | regions shuffled |
+|---|---|---|
+| z score, pairs | 7,488 | 7,583 (mean of 10) |
+| exact, pairs | 2 | 0 in all 10 |
+| exact, metaclusters of SOM 1 | 614 | 0 in all 10 |
+| exact, metaclusters of SOM 2 | 15 | 0 in all 10 |
+
+The table uses one motif search for all regions, matches with p below 1e-4, and for the z score the share of regions instead of genes. There were three causes:
+
+- **The z score assumes a normal distribution**, which is far off for a pair with one or two regions. One match in a pair with one region could be "significant".
+- **It was not corrected for the number of motifs.**
+- **`-Thresh` gave each pair its own cutoff.** The IKZF1 motif was found in 24% of the regions of pairs with one region and in 0.5% in pairs with more than 30. With one search for all, it is about 10% in both. `MotifSearchLMs.sh -Together` does that, and took 88 seconds instead of 26 minutes.
+
+The test does not correct for the length or the GC content of the regions.
+
 ## Mistakes that stopped things
 
 - The code didn't compile with a current compiler (GCC 13), and the makefile asked for a `main2.cpp` that isn't in the repository.
@@ -41,13 +62,13 @@ Most of the total time of an analysis goes into FIMO, which this doesn't change.
 
 ## How it was checked
 
-`make test` builds the original with five one-line fixes (`tests/original-fixes.patch`) and compares the results byte for byte: four enrichment runs, two motif networks and one ChIP network. All are the same. It also runs all scripts in a row, with stand-ins for FIMO, bedtools and the queues.
+`make test` builds the original with five one-line fixes (`tests/original-fixes.patch`) and compares the results byte for byte: four enrichment runs, two motif networks and one ChIP network. All are the same. The old results are compared with `-Test zscore`; the exact test is compared with a separate calculation in Python (`tests/check_exact.py`). It also runs all scripts in a row, with stand-ins for FIMO, bedtools and the queues.
 
-Not checked: real FIMO, bedtools or a real cluster, and real SOMatic data. All test data is made up.
+Not checked: a real cluster. The test data is made up; real FIMO, bedtools and SOMatic data were used once, for the table above.
 
 ## Left as it was, for you to decide
 
 - **A site is linked to one gene.** When a region is linked to several genes, `MakeNetwork` uses the first one in the file, though the enrichment counts all of them. `-AllGenes` uses them all.
-- **The z score mixes two counts.** It compares the share of *genes* with a match, but takes the number of *regions* as the sample size.
-- **The p value is corrected for the pairs of metaclusters, not for the number of motifs.** With hundreds of motifs, that lets more through than the p value suggests.
+- **The z score (`-Test zscore`) mixes two counts.** It compares the share of *genes* with a match, but takes the number of *regions* as the sample size.
+- **Its p value is corrected for the pairs of metaclusters, not for the number of motifs.** With hundreds of motifs, that lets more through than the p value suggests.
 - **There is no licence file.** SOMatic is under the GPL. Without a licence, others formally may not reuse this code.

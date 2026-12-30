@@ -32,12 +32,14 @@ report() {  # report <ok?> <name>
 
 # both <name> <program> [arguments...]: runs old and new in their own folders
 # and compares what they write there.
+# The old program gets no -Test, which it doesn't know.
 both() {
   local name=$1 program=$2; shift 2
   local folder=$work/${name// /_}
   mkdir -p "$folder/old" "$folder/new"
   (cd "$folder/old" && timeout 120 "$old/$program" "$@" > "$folder/old.log" 2>&1)
-  (cd "$folder/new" && timeout 120 "$root/$program" "$@" > "$folder/new.log" 2>&1)
+  local test=(); [ "$program" = MotifZscore/MotifZScore ] && test=(-Test zscore)
+  (cd "$folder/new" && timeout 120 "$root/$program" "$@" ${test[@]+"${test[@]}"} > "$folder/new.log" 2>&1)
   [ -s "$folder/new/out" ] && diff -r "$folder/old" "$folder/new" > "$folder/diff"
   report $? "$name"
 }
@@ -66,9 +68,15 @@ network all_genes -AllGenes && awk -F '\t' '
   NR == FNR {first[$0]; next} {delete first[$0]; n++} END {for (x in first) exit 1; exit n <= 0}' "$work/no_names" "$work/all_genes" &&
   [ "$(wc -l < "$work/all_genes")" -gt "$(wc -l < "$work/no_names")" ]
 report $? "-AllGenes only adds links"
-./MotifZscore/MotifZScore ${enrich//out -AllOutput all/$work/z1 -AllOutput $work/a1} -pval .05 -Threads 1 > /dev/null 2>&1
+./MotifZscore/MotifZScore ${enrich//out -AllOutput all/$work/z1 -AllOutput $work/a1} -pval .05 -Threads 1 -Test zscore > /dev/null 2>&1
 cmp -s "$work/z1" "$scores"
 report $? "one thread"
+for group in 1 2 pair; do
+  out=$work/exact_$group
+  ./MotifZscore/MotifZScore $size -Analysis "$data/Motifs" -ZScoreOutput "$out" -AllOutput "$out.all" -pval .3 -Group $group > /dev/null 2>&1 &&
+    python3 tests/check_exact.py "$data/Link" "$data/Motifs" 6 $group "$out.all" "$out" .3 > "$out.log"
+  report $? "exact test, group $group"
+done
 tests/search.sh "$work/search"
 report $? "the motif search script"
 
