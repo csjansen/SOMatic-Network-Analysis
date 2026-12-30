@@ -18,6 +18,7 @@ Options: <default>
 -MaxStoredScores <Scores FIMO keeps in memory> <20000000>
 -Cluster <Name of a file in clusters/, or local to run here, one after the other> <local>
 -Together <Search all regions once, with the same cutoff for all. Much faster>
+-Regions <With -Together: search these regions too. A BED file, or a matrix that starts with chr1:100-300>
 -Parts <With -Together: parts of the motif file to search at the same time> <4>
 -MaxQueued <Wait while you have this many jobs in the queue> <200>
 Pairs that already have FIMO results are skipped, so run it again after failed jobs.
@@ -27,11 +28,11 @@ END
 stop() { echo "Error: $*" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
-Cluster=local MaxQueued=200 MaxStoredScores=20000000 Together= Parts=4
+Cluster=local MaxQueued=200 MaxStoredScores=20000000 Together= Regions= Parts=4
 Analysis= LinkFolder= Metacluster1= Metacluster2= MotifDatabase= ReferenceGenome= BGFile= Thresh=
 while (( $# )); do
   case "$1" in
-    -Analysis|-LinkFolder|-Metacluster1|-Metacluster2|-MotifDatabase|-ReferenceGenome|-BGFile|-Thresh|-MaxStoredScores|-Cluster|-MaxQueued|-Parts)
+    -Analysis|-LinkFolder|-Metacluster1|-Metacluster2|-MotifDatabase|-ReferenceGenome|-BGFile|-Thresh|-MaxStoredScores|-Cluster|-MaxQueued|-Parts|-Regions)
       [ $# -ge 2 ] || stop "$1 needs a value"
       printf -v "${1#-}" %s "$2"; shift 2;;
     -Together) Together=yes; shift;;
@@ -73,6 +74,11 @@ queued() {
 }
 
 all=$Analysis/Motifs_all_fimo
+if [ -n "$Regions" ]; then
+  [ -n "$Together" ] || stop "-Regions needs -Together"
+  [ -e "$Regions" ] || stop "cannot find $Regions"
+  Regions=$(full "$Regions")
+fi
 if [ -n "$Together" ]; then
   [[ $Parts =~ ^[1-9][0-9]*$ ]] || stop "-Parts must be 1 or more"
   ls -d "$Analysis"/Motifs_*_*_fimo > /dev/null 2>&1 && stop "$Analysis has results of separate pairs. Use another -Analysis"
@@ -82,6 +88,7 @@ if [ -n "$Together" ]; then
     echo "#!/bin/bash"
     [ -n "$header" ] && printf '%s\n' "$header"
     printf 'links=%q regions=%q results=%q genome=%q motifs=%q parts=%q\n' "$LinkFolder" "$Analysis/Regions_all" "$all" "$ReferenceGenome" "$MotifDatabase" "$Parts"
+    printf 'more=%q\n' "$Regions"
     printf 'options=(%s)\n' "$(printf '%q ' "${fimo[@]}")"
     printf 'pairs=('
     for ((i = 0; i < Metacluster1; i++)); do for ((j = 0; j < Metacluster2; j++)); do
@@ -92,7 +99,18 @@ if [ -n "$Together" ]; then
 set -eo pipefail
 cd "$links"
 # One copy of each region, in capitals: small letters mark repeats.
-printf '%s\n' "${pairs[@]}" | xargs cat | cut -f 1,2,3 | sort -u > "$regions.bed"
+printf '%s\n' "${pairs[@]}" | xargs cat | cut -f 1,2,3 > "$regions.linked"
+if [ -n "$more" ]; then
+  tr -d '\r' < "$more" | awk -F '\t' -v OFS='\t' '
+    match($1, /:[0-9]+-[0-9]+$/) {
+      split(substr($1, RSTART + 1), at, "-")
+      if (at[2] > at[1]) print substr($1, 1, RSTART - 1), at[1], at[2]
+      next
+    }
+    $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {print $1, $2, $3}' >> "$regions.linked"
+fi
+sort -u "$regions.linked" > "$regions.bed"
+rm "$regions.linked"
 bedtools getfasta -fi "$genome" -bed "$regions.bed" -fo "$regions.small.fa"
 awk '/^>/ {print; next} {print toupper($0)}' "$regions.small.fa" > "$regions.fa"
 rm "$regions.small.fa"

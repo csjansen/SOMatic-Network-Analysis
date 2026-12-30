@@ -1,3 +1,5 @@
 /build/
 /MotifZscore/MotifZScore
 /MakeNetwork/MakeNetwork
+/MotifChange/MotifChange
+*.exe

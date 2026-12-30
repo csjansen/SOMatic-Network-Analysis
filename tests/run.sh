@@ -77,6 +77,20 @@ for group in 1 2 pair; do
     python3 tests/check_exact.py "$data/Link" "$data/Motifs" 6 $group "$out.all" "$out" .3 > "$out.log"
   report $? "exact test, group $group"
 done
+python3 tests/make_change.py "$work/change"
+out=$work/exact_gc
+./MotifZscore/MotifZScore $size -Analysis "$data/Motifs" -Fasta "$data/regions.fa" -ZScoreOutput "$out" -AllOutput "$out.all" -pval .5 > /dev/null 2>&1 &&
+  python3 tests/check_exact.py "$data/Link" "$data/Motifs" 6 1 "$out.all" "$out" .5 "$data/regions.fa" > "$out.log" && ! grep -q '^1 strata' "$out.log"
+report $? "exact test, by GC content and length"
+change="-Matrix $work/change/matrix.tsv -SampleList $work/change/cells.txt -Before 0h -After 24h -Batches r1,r2
+  -Fasta $work/change/regions.fa -FimoFile $work/change/fimo.tsv -Metacluster1 2 -Metacluster2 2 -FusionBreakup $work/change/Link"
+for threads in 1 5; do
+  ./MotifChange/MotifChange $change -Threads $threads -Output "$work/change/out$threads" -ZScoreOutput "$work/change/pairs$threads" > "$work/change/log$threads" 2>&1
+done
+cmp -s "$work/change/out1" "$work/change/out5" && cmp -s "$work/change/pairs1" "$work/change/pairs5"
+report $? "regions that change, one thread"
+python3 tests/check_change.py "$work/change" out1 pairs1 > "$work/change/check.log" 2>&1
+report $? "regions that change"
 tests/search.sh "$work/search"
 report $? "the motif search script"
 

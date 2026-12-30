@@ -27,6 +27,7 @@ with open(f"{folder}/xeno.tsv", "w") as xeno:
         xeno.write(f"GENE{g}\t1\tXeno{g}\n")
 
 peaks = []
+sequence_of = {}
 for i in range(side):
     for j in range(side):
         empty = (i, j) in [(1, 2), (4, 4)]
@@ -36,6 +37,7 @@ for i in range(side):
                 start = random.randint(1000, 400 * region_count)
                 region = (random.choice(chroms), start, start + random.randint(150, 900))
                 regions.append(region)
+                sequence_of[region] = None
                 for _ in range(random.choice([1, 1, 1, 2, 3])):
                     combo.write("\t".join(map(str, region)) + f"\tGENE{random.randrange(300)}\n")
             combo_lines = regions[:3]
@@ -61,3 +63,9 @@ for i in range(side):
             peaks.append(f"{chrom}\t{start + shift}\t{stop + shift}\tpeak\t1\t.\n")
 with open(f"{folder}/peaks.bed", "w") as out:
     out.writelines(peaks)
+letters = random.Random(5)  # apart, so that the files above stay the same
+with open(f"{folder}/regions.fa", "w") as out:
+    for chrom, start, stop in sequence_of:
+        gc = letters.uniform(.2, .8)
+        out.write(f">{chrom}:{start}-{stop}\n")
+        out.write("".join(letters.choice("GC" if letters.random() < gc else "AT") for _ in range(stop - start)) + "\n")

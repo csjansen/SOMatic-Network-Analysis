@@ -35,5 +35,8 @@ done
 [ -n "$Analysis" ] || { echo "Error: missing required option -Analysis" >&2; exit 1; }
 [[ " ${Options[*]} " == *" -pval "* ]] || { echo "Error: missing required option -Pval" >&2; exit 1; }
 
+# After a search of all regions together, their sequences are here.
+[ -e "$Analysis/Motifs_all_fimo/fimo.tsv" ] && [ -e "$Analysis/Regions_all.fa" ] && Options+=(-Fasta "$Analysis/Regions_all.fa")
+
 "$(dirname "$0")/MotifZscore/MotifZScore" "${Options[@]}" -Analysis "$Analysis/Motifs" \
   -ZScoreOutput "$Analysis/ZScore_out" -AllOutput "$Analysis/AllOut"

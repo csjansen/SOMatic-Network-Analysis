@@ -13,17 +13,19 @@ Required Options:
 -Output <Output file location>
 Options:
 -MotifFile <tsv of motif IDs to proper label>
+-Change  Use the motifs of MotifChange.sh instead of those of MotifEnrichment.sh
 -AllGenes  Link a binding site to every gene of its region, not only the first
 END
   exit
 fi
 
-Analysis= Options=()
+Analysis= Scores=ZScore_out Options=()
 while (( $# )); do
   case "$1" in
     -Analysis) Analysis=${2:-};;
     -LinkFolder) Options+=(-FusionBreakup "${2:-}");;
     -Metacluster1|-Metacluster2|-Output|-MotifFile) Options+=("$1" "${2:-}");;
+    -Change) Scores=Change_out; shift; continue;;
     -AllGenes) Options+=("$1"); shift; continue;;
     *) echo "Error: unknown option $1" >&2; exit 1;;
   esac
@@ -31,4 +33,4 @@ while (( $# )); do
 done
 [ -n "$Analysis" ] || { echo "Error: missing required option -Analysis" >&2; exit 1; }
 
-"$(dirname "$0")/MakeNetwork/MakeNetwork" "${Options[@]}" -ZScoreFile "$Analysis/ZScore_out"
+"$(dirname "$0")/MakeNetwork/MakeNetwork" "${Options[@]}" -ZScoreFile "$Analysis/$Scores"

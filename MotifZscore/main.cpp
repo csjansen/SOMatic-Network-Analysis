@@ -14,6 +14,7 @@
 #include "args.hpp"
 #include "parallel.hpp"
 #include "regions.hpp"
+#include "stats.hpp"
 
 using namespace somatic;
 
@@ -34,6 +35,8 @@ const char* const usage =
     "                  or pair for each pair of metaclusters <1>\n"
     "  -pval           exact: the false discovery rate to accept <no cutoff: every motif with a site>\n"
     "                  zscore: p value cutoff, corrected for the number of pairs <no cutoff: every z score above 0>\n"
+    "  -Fasta          for the exact test, the sequences of the regions: only regions with about the same GC content\n"
+    "                  and length are then compared with each other <all regions are compared>\n"
     "  -Fimo           4.12 to read fimo.txt only <fimo.tsv, or fimo.txt where there is none>\n"
     "  -Threads        <all cores>\n";
 
@@ -186,44 +189,19 @@ double zCutoff(double p) {
     return high;
 }
 
-// The chance of `hits` or more marked regions among `drawn` regions, taken at
-// random from `all` regions of which `marked` are marked (hypergeometric).
-double atLeast(int hits, int drawn, int marked, int all) {
-    if (hits <= std::max(0, drawn + marked - all)) return 1;
-    const auto choose = [](int n, int k) { return std::lgamma(n + 1.0) - std::lgamma(k + 1.0) - std::lgamma(n - k + 1.0); };
-    double sum = 0;
-    for (int k = std::min(drawn, marked); k >= hits; --k)
-        sum += std::exp(choose(marked, k) + choose(all - marked, drawn - k) - choose(all, drawn));
-    return std::min(1.0, sum);
-}
-
-// Benjamini and Hochberg: the false discovery rate at which each p value passes.
-std::vector<double> falseDiscoveryRates(const std::vector<double>& p) {
-    std::vector<size_t> order(p.size());
-    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return p[a] < p[b]; });
-    std::vector<double> rates(p.size());
-    double lowest = 1;
-    for (size_t i = order.size(); i-- > 0;) {
-        lowest = std::min(lowest, p[order[i]] * double(p.size()) / double(i + 1));
-        rates[order[i]] = lowest;
-    }
-    return rates;
-}
-
 // What the exact test finds. Every region counts once, however many genes or
-// pairs it is in, and is compared with all the linked regions.
+// pairs it is in. It is compared with all the linked regions, or with those of
+// about the same GC content and length if the sequences are known.
 struct Enrichment {
     size_t groups = 0, regions = 0;
     std::vector<int> groupSize;                 // regions per group
-    std::vector<double> average;                // per motif: the share of all regions with a match
-    std::vector<std::vector<double>> share, rate;  // [motif][group]
+    std::vector<std::vector<double>> share, expected, rate;  // [motif][group]
 
     Enrichment(const std::vector<Pair>& pairs, const std::vector<std::string>& motifs,
                const std::unordered_map<std::string, size_t>& motifIds, size_t groupCount,
-               const std::vector<size_t>& groupOf)
-        : groups(groupCount), groupSize(groupCount), average(motifs.size()),
-          share(motifs.size(), std::vector<double>(groupCount)), rate(motifs.size(), std::vector<double>(groupCount, 1)) {
+               const std::vector<size_t>& groupOf, const std::string& fasta, int threads)
+        : groups(groupCount), groupSize(groupCount), share(motifs.size(), std::vector<double>(groupCount)),
+          expected(share), rate(motifs.size(), std::vector<double>(groupCount, 1)) {
         std::map<std::tuple<std::string, int, int>, size_t> regionIds;
         std::vector<std::set<size_t>> inGroup(groups);
         std::vector<std::vector<size_t>> ids(pairs.size());
@@ -241,25 +219,66 @@ struct Enrichment {
             for (const Site& site : pairs[p].sites)
                 hits[motifIds.at(pairs[p].motifs[site.motif])].emplace_back(groupOf[p], ids[p][site.region]);
 
-        std::vector<double> chances;
-        for (size_t m = 0; m < motifs.size(); ++m) {
+        const auto [strata, stratumOf] = divide(regionIds, fasta);
+        std::vector<int> stratumSize(strata);
+        std::vector<std::vector<int>> drawn(groups, std::vector<int>(strata));  // [group][stratum]
+        for (const int s : stratumOf) ++stratumSize[size_t(s)];
+        for (size_t g = 0; g < groups; ++g)
+            for (const size_t region : inGroup[g]) ++drawn[g][size_t(stratumOf[region])];
+
+        std::vector<size_t> filled;
+        for (size_t g = 0; g < groups; ++g)
+            if (groupSize[g]) filled.push_back(g);
+        std::vector<double> chances(motifs.size() * filled.size());
+        parallelFor(motifs.size(), threads, [&](size_t m) {
             std::sort(hits[m].begin(), hits[m].end());
             hits[m].erase(std::unique(hits[m].begin(), hits[m].end()), hits[m].end());
-            std::set<size_t> marked;
-            std::vector<int> count(groups);
-            for (const auto& [group, region] : hits[m]) marked.insert(region), ++count[group];
-            average[m] = double(marked.size()) / double(regions);
-            for (size_t g = 0; g < groups; ++g) {
-                if (!groupSize[g]) continue;
-                share[m][g] = count[g] / double(groupSize[g]);
-                chances.push_back(atLeast(count[g], groupSize[g], int(marked.size()), int(regions)));
+            std::set<size_t> withMotif;
+            std::vector<int> count(groups), marked(strata);
+            for (const auto& [group, region] : hits[m]) {
+                ++count[group];
+                if (withMotif.insert(region).second) ++marked[size_t(stratumOf[region])];
             }
-        }
+            for (size_t f = 0; f < filled.size(); ++f) {
+                const size_t g = filled[f];
+                share[m][g] = count[g] / double(groupSize[g]);
+                std::vector<double> total{1.0};
+                double mean = 0;
+                for (size_t s = 0; s < strata; ++s) {
+                    if (!drawn[g][s]) continue;
+                    mean += drawn[g][s] * double(marked[s]) / stratumSize[s];
+                    if (count[g]) total = addCounts(total, hypergeometric(drawn[g][s], marked[s], stratumSize[s]));
+                }
+                expected[m][g] = mean / groupSize[g];
+                double chance = count[g] ? 0 : 1;
+                for (size_t k = total.size(); count[g] && k-- > size_t(count[g]);) chance += total[k];
+                chances[m * filled.size() + f] = std::min(1.0, chance);
+            }
+        });
         const auto rates = falseDiscoveryRates(chances);
-        size_t next = 0;
         for (size_t m = 0; m < motifs.size(); ++m)
-            for (size_t g = 0; g < groups; ++g)
-                if (groupSize[g]) rate[m][g] = rates[next++];
+            for (size_t f = 0; f < filled.size(); ++f) rate[m][filled[f]] = rates[m * filled.size() + f];
+    }
+
+private:
+    // Up to 10 parts by GC content, and each in up to 3 by length.
+    static std::pair<size_t, std::vector<int>> divide(const std::map<std::tuple<std::string, int, int>, size_t>& regionIds,
+                                                       const std::string& fasta) {
+        std::vector<int> stratum(regionIds.size());
+        if (fasta.empty()) return {1, stratum};
+        const auto compositions = readCompositions(fasta);
+        std::vector<double> gc(regionIds.size()), length(regionIds.size());
+        for (const auto& [region, id] : regionIds) {
+            const auto& [chrom, start, stop] = region;
+            const auto found = compositions.find(regionName(chrom, start, stop));
+            if (found == compositions.end()) throw Error("No sequence of " + regionName(chrom, start, stop) + " in " + fasta);
+            gc[id] = found->second.gcShare();
+            length[id] = found->second.length;
+        }
+        const int parts = int(std::clamp<size_t>(gc.size() / 300, 1, 10)), lengths = gc.size() >= 900 ? 3 : 1;
+        const auto byGc = quantileBins(gc, parts), byLength = quantileBins(length, lengths);
+        for (size_t i = 0; i < stratum.size(); ++i) stratum[i] = byGc[i] * lengths + byLength[i];
+        return {size_t(parts * lengths), stratum};
     }
 };
 
@@ -274,7 +293,7 @@ std::string text(double value) {
 int main(int argc, char** argv) {
     return runTool(argc, usage, [&] {
         const Args args(argc, argv, {"-Metacluster1", "-Metacluster2", "-FusionBreakup", "-Analysis", "-ZScoreOutput",
-                                     "-AllOutput", "-pval", "-Fimo", "-Threads", "-Test", "-Group"});
+                                     "-AllOutput", "-pval", "-Fimo", "-Threads", "-Test", "-Group", "-Fasta"});
         const int count1 = args.requiredPositive("-Metacluster1"), count2 = args.requiredPositive("-Metacluster2");
         const std::string combos = comboPrefix(args.required("-FusionBreakup")), analysis = args.required("-Analysis");
         const bool oldFimo = args.text("-Fimo") == "4.12";
@@ -346,7 +365,7 @@ int main(int argc, char** argv) {
             std::vector<size_t> groupOf(pairCount);
             for (size_t p = 0; p < pairCount; ++p) groupOf[p] = group == "1" ? p / count2 : group == "2" ? p % count2 : p;
             const size_t groups = group == "1" ? count1 : group == "2" ? count2 : pairCount;
-            const Enrichment result(pairs, motifs, motifIds, groups, groupOf);
+            const Enrichment result(pairs, motifs, motifIds, groups, groupOf, args.text("-Fasta"), args.threads());
             const double accepted = pval > 0 ? pval : 1;
             for (size_t motif = 0; motif < motifs.size(); ++motif) {
                 for (size_t g = 0; g < groups; ++g) found += result.share[motif][g] > 0 && result.rate[motif][g] <= accepted;
@@ -354,7 +373,7 @@ int main(int argc, char** argv) {
                     const size_t g = groupOf[p];
                     const std::string start = startOf(motif, p, result.share[motif][g], result.rate[motif][g]), sites = sitesOf(motif, p);
                     if (!sites.empty() && result.rate[motif][g] <= accepted) enriched << start << sites << '\n';
-                    all << start << '\t' << text(result.average[motif]) << '\t' << result.groupSize[g] << sites << '\n';
+                    all << start << '\t' << text(result.expected[motif][g]) << '\t' << result.groupSize[g] << sites << '\n';
                 }
             }
             std::cout << motifs.size() << " motifs in " << result.regions << " linked regions\n"

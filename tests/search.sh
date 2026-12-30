@@ -46,7 +46,7 @@ for cluster in aci riv hpc; do
 done
 [ "$(sort fimo.log.queue | uniq -c | xargs)" = "3 qsub 6 sbatch" ]
 
-"$here/MotifEnrichment.sh" "${size[@]}" -Analysis run -pval .9
+"$here/MotifEnrichment.sh" "${size[@]}" -Analysis run -pval .9 -Test zscore -Group pair
 "$here/MakeNetwork.sh" "${size[@]}" -Analysis run -Output network
 [ -s network ]
 
@@ -62,3 +62,11 @@ before=$(wc -l < fimo.log)
 "$here/MotifEnrichment.sh" "${size[@]}" -Analysis together -Pval 1
 "$here/MakeNetwork.sh" "${size[@]}" -Analysis together -Output network_together
 [ -s network_together ]
+
+# More regions than the linked ones: a matrix, or a BED file.
+printf 'chr7:50-250\t1\t0\nchr2:10-90\t0\t1\nchr3:9-9\t0\t1\n' > matrix.tsv
+printf 'chr7\t50\t250\n' > more.bed
+"$here/MotifSearchLMs.sh" "${search[@]}" -Analysis more -Together -Regions matrix.tsv
+"$here/MotifSearchLMs.sh" "${search[@]}" -Analysis more_bed -Together -Regions more.bed
+[ "$(grep -c '>' more/Regions_all.fa)" = 5 ]
+diff more/Regions_all.fa more_bed/Regions_all.fa
